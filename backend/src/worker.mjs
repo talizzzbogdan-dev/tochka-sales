@@ -1,3 +1,4 @@
+import { materialStore } from "./material-storage.mjs";
 import { administer } from "./admin.mjs";
 import { PLANS, PRODUCTS, resolveAccess, canRead } from "./catalog.mjs";
 const SESSION_TTL = 7 * 86400;
@@ -58,7 +59,7 @@ export default {async fetch(req,env) {
   }
   if(req.method==="POST" && !origin) return reply({error:"forbidden_origin"},403);
   try {
-    const db=env.DB,t=now();
+    const db=env.DB,t=now(),storage=materialStore(env);
     if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation"}); }
     if(req.method==="POST" && path==="/api/auth/exchange") {
       const code=await readCode(req);
@@ -86,7 +87,7 @@ export default {async fetch(req,env) {
       if(!user)return reply({error:"unauthorized"},401);
       const access=await userAccess(db,user,t);
       const {results}=await db.prepare("SELECT id,title,module_no,product_sku FROM material_assets WHERE published=1 ORDER BY module_no,id").all();
-      const materials=env.MATERIALS?results.filter(a=>canRead(access,a)):[];
+      const materials=storage?results.filter(a=>canRead(access,a)):[];
       return reply({access,materials,payment_available:false});
     }
     const assetMatch=path.match(/^\/api\/learning\/materials\/([A-Za-z0-9_-]{1,80})$/);
@@ -96,14 +97,14 @@ export default {async fetch(req,env) {
       const access=await userAccess(db,user,t);
       const asset=await db.prepare("SELECT id,object_key,filename,module_no,product_sku FROM material_assets WHERE id=? AND published=1").bind(assetMatch[1]).first();
       if(!asset||!canRead(access,asset))return reply({error:"not_found"},404);
-      if(!env.MATERIALS)return reply({error:"unavailable"},503);
-      const object=await env.MATERIALS.get(asset.object_key);
+      if(!storage)return reply({error:"unavailable"},503);
+      const object=await storage.get(asset.object_key);
       if(!object)return reply({error:"not_found"},404);
       return download(object,asset.filename,origin);
     }
     if(path.startsWith("/api/admin/")) {
       const user=await currentUser(req,db,t);
-      return await administer({req,db,t,user,path,reply,randomToken,hash,bucket:env.MATERIALS});
+      return await administer({req,db,t,user,path,reply,randomToken,hash,bucket:storage});
     }
     return reply({error:"not_found"},404);
   } catch {return reply({error:"unavailable"},503);}

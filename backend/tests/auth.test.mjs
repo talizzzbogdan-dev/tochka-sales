@@ -167,3 +167,19 @@ test("admin upload draft, publish, private entitlement enforcement, unpublish",a
  assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/unpublish",admin)).status,200);
  assert.equal((await call(env,file,{cookie:student})).status,404);
 });
+
+test("Workers KV backend adapter: upload, publication, binary download and revocation",async()=>{
+ const {env,sqlite}=setup(),admin=await adminLogin(env,sqlite),student=await signIn(env,sqlite,"student");
+ const kv=new Map();
+ env.MATERIALS_KV={put:async(k,v)=>{assert.ok(v instanceof ArrayBuffer);kv.set(k,v)},get:async(k,options)=>{assert.equal(options.type,"stream");return kv.has(k)?new Response(kv.get(k)).body:null;},delete:async k=>kv.delete(k)};
+ const bytes=Uint8Array.from([0,1,2,255]);
+ const response=await worker.fetch(new Request("https://sales-api.tocchhka.pro/api/admin/materials/upload?scope=module&target=1&title=Binary%20test&filename=sample.pdf",{method:"POST",headers:{Origin:ORIGIN,Cookie:admin,"Content-Type":"application/octet-stream"},body:bytes}),env);
+ assert.equal(response.status,201);const {material}=await response.json();
+ assert.equal(kv.size,1);const t=now();grant(sqlite,"base","student","BASE",t-10,t+1000);
+ assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/publish",admin)).status,200);
+ const downloaded=await call(env,"/api/learning/materials/"+material.id,{cookie:student});
+ assert.equal(downloaded.status,200);assert.deepEqual(new Uint8Array(await downloaded.arrayBuffer()),bytes);
+ assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/unpublish",admin)).status,200);
+ assert.equal((await call(env,"/api/learning/materials/"+material.id,{cookie:student})).status,404);
+ assert.equal(kv.size,1);
+});
