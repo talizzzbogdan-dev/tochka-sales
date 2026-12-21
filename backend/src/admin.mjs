@@ -1,3 +1,4 @@
+import { administerMaterials } from "./material-admin.mjs";
 import { PLANS, PRODUCTS } from "./catalog.mjs";
 const identifier=/^[A-Za-z0-9_-]{1,80}$/;
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -15,9 +16,10 @@ function audit(db,user,t,action,target,condition,args=[]){
 function getStudent(db,id){
   return db.prepare("SELECT id,email,active,created_at FROM users WHERE id=? AND role='student'").bind(id).first();
 }
-export async function administer({req,db,t,user,path,reply,randomToken,hash}){
+export async function administer({req,db,t,user,path,reply,randomToken,hash,bucket}){
   if(!user)return reply({error:"unauthorized"},401);
   if(user.role!=="admin")return reply({error:"forbidden"},403);
+  if(path==="/api/admin/materials"||path.startsWith("/api/admin/materials/"))return await administerMaterials({req,db,t,user,path,reply,bucket});
   const post=req.method==="POST",get=req.method==="GET";
   if(get&&path==="/api/admin/check")return reply({ok:true});
   if(get&&path==="/api/admin/students"){

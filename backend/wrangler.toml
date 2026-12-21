@@ -16,3 +16,8 @@ migrations_dir = "migrations"
 # After verifying that the hostname is available in Cloudflare, uncomment:
 # routes = ... must be a top-level key, above [vars]. Example:
 # routes = [{ pattern = "sales-api.tocchhka.pro", custom_domain = true }]
+
+# Bind only after the private R2 bucket exists:
+# [[r2_buckets]]
+# binding = "MATERIALS"
+# bucket_name = "tochka-sales-materials"

@@ -103,7 +103,7 @@ export default {async fetch(req,env) {
     }
     if(path.startsWith("/api/admin/")) {
       const user=await currentUser(req,db,t);
-      return await administer({req,db,t,user,path,reply,randomToken,hash});
+      return await administer({req,db,t,user,path,reply,randomToken,hash,bucket:env.MATERIALS});
     }
     return reply({error:"not_found"},404);
   } catch {return reply({error:"unavailable"},503);}

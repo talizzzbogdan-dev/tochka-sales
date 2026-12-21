@@ -147,3 +147,23 @@ test("admin invitation, grants, revocation and disabling",async()=>{
  const events=await (await call(env,"/api/admin/audit",{cookie:admin})).json();
  assert.ok(events.events.some(e=>e.action==="access_revoked"));assert.ok(events.events.every(e=>!("code" in e)));
 });
+
+test("admin upload draft, publish, private entitlement enforcement, unpublish",async()=>{
+ const {env,sqlite}=setup(),admin=await adminLogin(env,sqlite),student=await signIn(env,sqlite,"student");
+ const objects=new Map();
+ env.MATERIALS={put:async(k,v)=>objects.set(k,v),delete:async k=>objects.delete(k),head:async k=>objects.has(k)?{}:null,get:async k=>objects.has(k)?{body:objects.get(k)}:null};
+ const upload=(cookie,filename="lesson.txt")=>worker.fetch(new Request("https://api.sales.tocchhka.pro/api/admin/materials/upload?scope=module&target=1&title=Test&filename="+filename,{method:"POST",headers:{Origin:ORIGIN,Cookie:cookie,"Content-Type":"application/octet-stream"},body:"Test material"}),env);
+ assert.equal((await upload(student)).status,403);
+ assert.equal((await upload(admin,"file.exe")).status,400);
+ const r=await upload(admin);assert.equal(r.status,201);const {material}=await r.json();assert.equal(material.published,0);assert.equal(objects.size,1);
+ const t=now();grant(sqlite,"base","student","BASE",t-10,t+1000);
+ const file="/api/learning/materials/"+material.id;
+ assert.equal((await call(env,file,{cookie:student})).status,404);
+ assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/publish",student)).status,403);
+ assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/publish",admin)).status,200);
+ assert.equal(await (await call(env,file,{cookie:student})).text(),"Test material");
+ const listing=await (await call(env,"/api/admin/materials",{cookie:admin})).json();
+ assert.equal(listing.materials.length,1);assert.equal("object_key" in listing.materials[0],false);
+ assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/unpublish",admin)).status,200);
+ assert.equal((await call(env,file,{cookie:student})).status,404);
+});
