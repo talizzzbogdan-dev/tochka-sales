@@ -1,3 +1,4 @@
+import { PLANS, PRODUCTS, resolveAccess, canRead } from "./catalog.mjs";
 const SESSION_TTL = 7 * 86400;
 const COOKIE = "__Host-tochka_session";
 const TOKEN = /^[a-f0-9]{64}$/;
@@ -20,6 +21,16 @@ async function currentUser(req,db,t) {
   const token=readCookie(req);
   if(!token) return null;
   return db.prepare("SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1").bind(await hash(token),t).first();
+}
+async function userAccess(db,user,t) {
+  const {results}=await db.prepare("SELECT sku,expires_at FROM entitlements WHERE user_id=? AND starts_at<=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)").bind(user.id,t,t).all();
+  return resolveAccess(results);
+}
+function download(object,filename,origin){
+  const safe=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(filename)?filename:"material.bin";
+  const headers={"Content-Type":"application/octet-stream","Content-Disposition":'attachment; filename="'+safe+'"',"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Vary":"Origin","Referrer-Policy":"no-referrer"};
+  if(origin)Object.assign(headers,{"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Credentials":"true"});
+  return new Response(object.body,{headers});
 }
 async function readCode(req) {
   if(req.headers.get("Content-Type")?.split(";")[0].trim()!=="application/json" || !req.body) return null;
@@ -67,6 +78,27 @@ export default {async fetch(req,env) {
       const token=readCookie(req);
       if(token) await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await hash(token)).run();
       return reply({ok:true},200,{"Set-Cookie":cookie("",0)});
+    }
+    if(req.method==="GET" && path==="/api/catalog") return reply({plans:PLANS,products:PRODUCTS,sales_open:false});
+    if(req.method==="GET" && path==="/api/learning/access") {
+      const user=await currentUser(req,db,t);
+      if(!user)return reply({error:"unauthorized"},401);
+      const access=await userAccess(db,user,t);
+      const {results}=await db.prepare("SELECT id,title,module_no,product_sku FROM material_assets WHERE published=1 ORDER BY module_no,id").all();
+      const materials=env.MATERIALS?results.filter(a=>canRead(access,a)):[];
+      return reply({access,materials,payment_available:false});
+    }
+    const assetMatch=path.match(/^\/api\/learning\/materials\/([A-Za-z0-9_-]{1,80})$/);
+    if(req.method==="GET" && assetMatch) {
+      const user=await currentUser(req,db,t);
+      if(!user)return reply({error:"unauthorized"},401);
+      const access=await userAccess(db,user,t);
+      const asset=await db.prepare("SELECT id,object_key,filename,module_no,product_sku FROM material_assets WHERE id=? AND published=1").bind(assetMatch[1]).first();
+      if(!asset||!canRead(access,asset))return reply({error:"not_found"},404);
+      if(!env.MATERIALS)return reply({error:"unavailable"},503);
+      const object=await env.MATERIALS.get(asset.object_key);
+      if(!object)return reply({error:"not_found"},404);
+      return download(object,asset.filename,origin);
     }
     if(req.method==="GET" && path==="/api/admin/check") {
       const user=await currentUser(req,db,t);
