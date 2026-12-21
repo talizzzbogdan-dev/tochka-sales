@@ -1,0 +1,18 @@
+name = "tochka-sales-api"
+main = "src/worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[vars]
+APP_ORIGIN = "https://sales.tocchhka.pro"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tochka-sales"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# After provisioning D1, replace the placeholder UUID.
+# After verifying that the hostname is available in Cloudflare, uncomment:
+# routes = ... must be a top-level key, above [vars]. Example:
+# routes = [{ pattern = "api.sales.tocchhka.pro", custom_domain = true }]
