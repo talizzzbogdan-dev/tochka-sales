@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import worker,{hash,randomToken,now} from "../src/worker.mjs";
 const ORIGIN="https://sales.tocchhka.pro";
 function setup(){
- const sqlite=new DatabaseSync(":memory:");sqlite.exec(readFileSync(new URL("../migrations/0001_auth.sql",import.meta.url),"utf8"));sqlite.exec(readFileSync(new URL("../migrations/0002_access.sql",import.meta.url),"utf8"));
+ const sqlite=new DatabaseSync(":memory:");sqlite.exec(readFileSync(new URL("../migrations/0001_auth.sql",import.meta.url),"utf8"));sqlite.exec(readFileSync(new URL("../migrations/0002_access.sql",import.meta.url),"utf8"));sqlite.exec(readFileSync(new URL("../migrations/0003_admin.sql",import.meta.url),"utf8"));
  const db={prepare(sql){return {bind(...args){return {first:async()=>sqlite.prepare(sql).get(...args)||null,all:async()=>({results:sqlite.prepare(sql).all(...args)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}),sql,args}},first:async()=>sqlite.prepare(sql).get()||null,all:async()=>({results:sqlite.prepare(sql).all()})}},async batch(stmts){sqlite.exec("BEGIN");try{const results=stmts.map(s=>({meta:{changes:Number(sqlite.prepare(s.sql).run(...s.args).changes)}}));sqlite.exec("COMMIT");return results;}catch(e){sqlite.exec("ROLLBACK");throw e;}}};
  return {sqlite,env:{DB:db,APP_ORIGIN:ORIGIN}};
 }
@@ -101,4 +101,49 @@ test("database rejects nonexpiring subscriptions and expiring lifetime products"
  const {sqlite}=setup();const t=now();await issue(sqlite,"buyer");
  assert.throws(()=>grant(sqlite,"wrong","buyer","BASE",t,null));
  assert.throws(()=>grant(sqlite,"wrong2","buyer","KIT_09",t,t+100));
+});
+
+function adminPost(env,path,cookie,data={},origin=ORIGIN){
+ return worker.fetch(new Request("https://api.sales.tocchhka.pro"+path,{method:"POST",headers:{Origin:origin,Cookie:cookie,"Content-Type":"application/json"},body:JSON.stringify(data)}),env);
+}
+async function adminLogin(env,sqlite){
+ const code=await issue(sqlite,"owner","admin");
+ const r=await call(env,"/api/auth/exchange",{method:"POST",code});
+ assert.equal(r.status,200);return r.headers.get("Set-Cookie").split(";")[0];
+}
+test("admin only: student creation, duplicate and role escalation prevention",async()=>{
+ const {env,sqlite}=setup(),admin=await adminLogin(env,sqlite),student=await signIn(env,sqlite,"student");
+ assert.equal((await adminPost(env,"/api/admin/students",student,{email:"new@example.com"})).status,403);
+ assert.equal((await adminPost(env,"/api/admin/students",admin,{email:"new@example.com"},"https://wrong.example")).status,403);
+ const r=await adminPost(env,"/api/admin/students",admin,{email:"NEW@example.com",role:"admin"});assert.equal(r.status,201);
+ const {student:created}=await r.json();assert.equal(sqlite.prepare("SELECT role FROM users WHERE id=?").get(created.id).role,"student");
+ assert.equal((await adminPost(env,"/api/admin/students",admin,{email:"NEW@example.com"})).status,409);
+ assert.equal((await adminPost(env,"/api/admin/students/owner/invite",admin)).status,404);
+ const list=await (await call(env,"/api/admin/students?q=new@",{cookie:admin})).json();
+ assert.equal(list.students.length,1);assert.equal(list.students[0].id,created.id);
+ assert.equal((await call(env,"/api/admin/audit",{cookie:student})).status,403);
+});
+test("admin invitation, grants, revocation and disabling",async()=>{
+ const {env,sqlite}=setup(),admin=await adminLogin(env,sqlite);
+ const creation=await adminPost(env,"/api/admin/students",admin,{email:"buyer@example.com"});
+ const {student:{id}}=await creation.json(),base="/api/admin/students/"+id;
+ const old=await (await adminPost(env,base+"/invite",admin)).json();
+ const invite=await (await adminPost(env,base+"/invite",admin)).json();
+ assert.equal((await call(env,"/api/auth/exchange",{method:"POST",code:old.code})).status,401);
+ const login=await call(env,"/api/auth/exchange",{method:"POST",code:invite.code});assert.equal(login.status,200);
+ const cookie=login.headers.get("Set-Cookie").split(";")[0],t=now();
+ assert.equal((await adminPost(env,base+"/grants",admin,{sku:"BASE",starts_at:t,expires_at:null})).status,400);
+ const g=await adminPost(env,base+"/grants",admin,{sku:"BASE",starts_at:t,expires_at:t+86400});assert.equal(g.status,201);
+ assert.equal((await adminPost(env,base+"/grants",admin,{sku:"BASE",starts_at:t,expires_at:t+86400})).status,409);
+ const {grant_id}=await g.json();
+ const access=await (await call(env,"/api/learning/access",{cookie})).json();assert.equal(access.access.plan.sku,"BASE");
+ assert.equal((await adminPost(env,"/api/admin/grants/"+grant_id+"/revoke",admin)).status,200);
+ assert.equal((await (await call(env,"/api/learning/access",{cookie})).json()).access.modules,0);
+ assert.equal((await adminPost(env,base+"/active",admin,{active:false})).status,200);
+ assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);
+ assert.equal((await adminPost(env,base+"/invite",admin)).status,409);
+ assert.equal((await adminPost(env,base+"/active",admin,{active:true})).status,200);
+ assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);
+ const events=await (await call(env,"/api/admin/audit",{cookie:admin})).json();
+ assert.ok(events.events.some(e=>e.action==="access_revoked"));assert.ok(events.events.every(e=>!("code" in e)));
 });

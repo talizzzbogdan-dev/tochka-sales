@@ -1,3 +1,4 @@
+import { administer } from "./admin.mjs";
 import { PLANS, PRODUCTS, resolveAccess, canRead } from "./catalog.mjs";
 const SESSION_TTL = 7 * 86400;
 const COOKIE = "__Host-tochka_session";
@@ -100,10 +101,9 @@ export default {async fetch(req,env) {
       if(!object)return reply({error:"not_found"},404);
       return download(object,asset.filename,origin);
     }
-    if(req.method==="GET" && path==="/api/admin/check") {
+    if(path.startsWith("/api/admin/")) {
       const user=await currentUser(req,db,t);
-      if(!user)return reply({error:"unauthorized"},401);
-      return user.role==="admin" ? reply({ok:true}) : reply({error:"forbidden"},403);
+      return await administer({req,db,t,user,path,reply,randomToken,hash});
     }
     return reply({error:"not_found"},404);
   } catch {return reply({error:"unavailable"},503);}
