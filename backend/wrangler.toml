@@ -15,4 +15,4 @@ migrations_dir = "migrations"
 # After provisioning D1, replace the placeholder UUID.
 # After verifying that the hostname is available in Cloudflare, uncomment:
 # routes = ... must be a top-level key, above [vars]. Example:
-# routes = [{ pattern = "api.sales.tocchhka.pro", custom_domain = true }]
+# routes = [{ pattern = "sales-api.tocchhka.pro", custom_domain = true }]

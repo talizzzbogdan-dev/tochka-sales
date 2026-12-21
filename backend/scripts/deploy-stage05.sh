@@ -6,7 +6,7 @@ umask 077
 BASE="https://raw.githubusercontent.com/talizzzbogdan-dev/tochka-sales/2aec8432a3065928c8a71f36b39ee9de7dbf6742"
 EXPECTED_DB="b1a034f5-a255-4875-a70e-0acb033b10a2"
 DEV_API="https://tochka-sales-api.talizzzbogdan.workers.dev"
-PROD_API="https://api.sales.tocchhka.pro"
+PROD_API="https://sales-api.tocchhka.pro"
 WORKDIR=$(mktemp -d)
 trap 'rm -rf -- "$WORKDIR"' EXIT
 cd "$WORKDIR"
@@ -45,6 +45,10 @@ preview_urls = false
 
 [[routes]]
 pattern = "api.sales.tocchhka.pro"
+custom_domain = true
+
+[[routes]]
+pattern = "sales-api.tocchhka.pro"
 custom_domain = true
 
 [vars]

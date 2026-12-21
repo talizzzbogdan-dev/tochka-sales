@@ -31,7 +31,7 @@
 </main><footer class="wrap foot">ТОЧКА SALES / Управление Academy</footer>
 <script>
 "use strict";
-const API="https://api.sales.tocchhka.pro",$=id=>document.getElementById(id);
+const API="https://sales-api.tocchhka.pro",$=id=>document.getElementById(id);
 let selected=null,offset=0,nextOffset=null,selectionVersion=0,busy=false;
 const labels={student_created:"Создан ученик",invite_issued:"Выдан код",access_granted:"Выдан доступ",access_revoked:"Отозван доступ",student_enabled:"Включён аккаунт",student_disabled:"Отключён аккаунт"};
 const errors={account_exists:"Аккаунт с таким email уже существует.",invalid_email:"Проверьте email.",inactive_student:"Сначала включите аккаунт.",overlapping_or_inactive:"Доступ этого тарифа пересекается с существующим периодом либо аккаунт выключен.",invalid_expiry:"Проверьте срок действия: подписка до 31 дня, бессрочная покупка без окончания.",invalid_start:"Проверьте дату начала.",unavailable:"Сервер временно недоступен."};
