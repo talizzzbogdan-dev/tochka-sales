@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
 <meta name="description" content="Личный кабинет ученика ТОЧКА SALES ACADEMY.">
 <title>Кабинет | ТОЧКА SALES ACADEMY</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -32,12 +33,14 @@
 <section id="unavailable" class="login-layout" hidden><div class="intro"><span class="mono">SALES ACADEMY / Кабинет</span><h1>не удалось<br>подключиться<span class="dot"></span></h1><p>Сервер кабинета временно недоступен. Попробуйте ещё раз.</p><div class="actions"><button id="retry" class="btn" type="button">Повторить</button><a class="btn secondary" href="../academy/">В Academy</a></div></div></section>
 <section id="login" class="login-layout" hidden>
 <div class="intro"><span class="mono">SALES ACADEMY / Кабинет</span><h1>твоя система<br>продаж<span class="dot"></span></h1><p>Войдите в личный кабинет, чтобы открыть свою учётную запись и программу обучения.</p></div>
-<div class="panel form"><h2>Вход в кабинет</h2><p class="muted">Вставьте одноразовый код, полученный от организатора. Он действует 30 минут и используется один раз.</p>
+<div class="panel form"><h2>Вход в кабинет</h2><div id="firebaseArea" class="form" hidden><p class="muted">Войдите по почте или создайте аккаунт. Доступ к урокам активируется отдельно.</p>
+<form id="firebaseForm" class="form"><label for="authEmail">Электронная почта</label><input id="authEmail" type="email" required maxlength="254" autocomplete="email" placeholder="name@example.com"><label for="authPassword">Пароль</label><input id="authPassword" type="password" required maxlength="4096" autocomplete="current-password"><button id="firebaseLogin" class="btn" type="submit">Войти</button><button id="firebaseRegister" class="btn secondary" type="button">Создать аккаунт</button><button id="firebaseReset" class="btn secondary" type="button">Забыли пароль?</button><button id="firebaseResend" class="btn secondary" type="button" hidden>Отправить подтверждение ещё раз</button></form>
+<p id="firebaseStatus" class="status" role="status" hidden></p></div><details id="legacyAuth" open><summary>Вход по ранее выданному коду</summary><p class="muted">Резервный способ входа для существующих аккаунтов.</p>
 <form id="loginForm" class="form"><label for="code">Код приглашения</label><input id="code" name="code" type="password" maxlength="64" required autocomplete="one-time-code" spellcheck="false" autocapitalize="off" placeholder="64 символа"><button id="loginBtn" class="btn" type="submit">Войти</button></form>
-<p id="loginStatus" class="status" role="status" hidden></p><p class="muted">Нет кода или срок истёк? <a href="https://t.me/pluuuto">Написать в поддержку</a>.</p></div>
+<p id="loginStatus" class="status" role="status" hidden></p><p class="muted">Нет кода или срок истёк? <a href="https://t.me/pluuuto">Написать в поддержку</a>.</p></details></div>
 </section>
 <section id="dashboard" hidden>
-<div class="dashboard-head"><div><span class="mono">SALES ACADEMY / Личный кабинет</span><h1>твоё обучение<span class="dot"></span></h1></div><div class="actions"><a id="adminLink" class="btn" href="../admin/" hidden>Управление</a><button id="logout" type="button" class="btn secondary">Выйти</button></div></div>
+<div class="dashboard-head"><div><span class="mono">SALES ACADEMY / Личный кабинет</span><h1>твоё обучение<span class="dot"></span></h1></div><div class="actions"><a id="adminLink" class="btn" href="../admin/" hidden>Управление</a><button id="firebaseConnect" class="btn secondary" type="button" hidden>Подключить вход по почте</button><button id="logout" type="button" class="btn secondary">Выйти</button></div></div>
 <p id="dashboardStatus" class="status" role="status" hidden></p>
 <div class="layout"><div class="stack"><div class="module-title"><h2>Программа</h2><p class="muted">16 модулей · 4 блока</p></div><p class="note">Материалы открываются при действующем доступе. Вопросы об обучении и продлении — в Telegram.</p><div id="modules" class="stack"></div></div>
 <aside class="aside"><div class="panel"><p class="mono">Учётная запись</p><h3 id="userEmail" class="email"></h3><span id="userRole" class="pill"></span></div><div class="panel"><p class="mono">Доступ к обучению</p><h3 id="planTitle">Проверяем доступ…</h3><p class="muted" id="planDetail">Проверяем условия доступа…</p><div id="purchases" class="muted"></div></div><div class="panel"><h3>Нужна помощь?</h3><p class="muted">Вопросы о программе и доступе.</p><a class="btn secondary" style="margin-top:14px" href="https://t.me/pluuuto">Написать</a></div></aside></div>
@@ -103,7 +106,7 @@ let accessGeneration=0;
 async function refreshAccess(generation){try{const r=await request("/api/learning/access");if(generation!==accessGeneration)return;if(r.status===401){await loadSession();return;}if(!r.ok)throw Error("unavailable");const data=await r.json();if(generation!==accessGeneration)return;const access=data.access;const materials=Array.isArray(data.materials)?data.materials:[];$("planTitle").textContent=access.plan?access.plan.sku:"Нет активной подписки";$("planDetail").textContent=access.plan?"Доступ до "+new Date(access.plan.expires_at*1000).toLocaleDateString("ru-RU")+". Продление вручную." :"Для оформления доступа напишите нам в Telegram.";$("purchases").replaceChildren();materials.filter(m=>m.product_sku).forEach(m=>{const p=document.createElement("p"),a=document.createElement("a");a.textContent=m.title;a.href=API+"/api/learning/materials/"+encodeURIComponent(m.id);a.rel="noopener noreferrer";p.append(a);$("purchases").append(p);});renderModules(access,materials);}catch{if(generation===accessGeneration){$("planTitle").textContent="Доступ не подтверждён";$("planDetail").textContent="Не удалось проверить права. Обновите страницу.";renderModules();}}}
 function signedIn(user){$("adminLink").hidden=user.role!=="admin";$("code").value="";$("userEmail").textContent=user.email;$("userRole").textContent=user.role==="admin"?"Администратор":"Ученик";status("dashboardStatus","");renderModules();$("planTitle").textContent="Проверяем доступ…";$("purchases").replaceChildren();show("dashboard");refreshAccess(++accessGeneration);}
 async function loadSession(afterLogin=false){
- try{const res=await request("/api/auth/me");if(res.status===401){$("userEmail").textContent="";$("userRole").textContent="";show("login");status("loginStatus",afterLogin?"Сессия не сохранилась. Проверьте cookies и обратитесь в поддержку за новым кодом.":"");return;}if(!res.ok)throw Error("unavailable");const data=await res.json();if(!data.user||typeof data.user.email!=="string"||!["student","admin"].includes(data.user.role))throw Error("bad response");signedIn(data.user);}
+ try{const res=await request("/api/auth/me");if(res.status===401){$("userEmail").textContent="";$("userRole").textContent="";show("login");status("loginStatus",afterLogin?"Сессия не сохранилась. Проверьте cookies и попробуйте войти снова.":"");return;}if(!res.ok)throw Error("unavailable");const data=await res.json();if(!data.user||typeof data.user.email!=="string"||!["student","admin"].includes(data.user.role))throw Error("bad response");signedIn(data.user);}
  catch{show("unavailable");}
 }
 $("retry").addEventListener("click",()=>{show("loading");loadSession();});
@@ -114,8 +117,59 @@ $("loginForm").addEventListener("submit",async e=>{
  catch{status("loginStatus","Не удалось подключиться к серверу. Попробуйте чуть позже.");}finally{$("loginBtn").disabled=false;}
 });
 $("logout").addEventListener("click",async()=>{$("logout").disabled=true;try{const r=await request("/api/auth/logout",{method:"POST"});if(!r.ok)throw Error("unavailable");closeReader();++accessGeneration;$("purchases").replaceChildren();$("userEmail").textContent="";$("userRole").textContent="";$("modules").replaceChildren();$("code").value="";show("login");status("loginStatus","Вы вышли из аккаунта.");}catch{status("dashboardStatus","Не удалось завершить сессию. Повторите выход.");}finally{$("logout").disabled=false;}});
+let firebaseCfg=null, authBusy=false, pendingVerification=null;
+async function firebaseCall(endpoint,body){
+ if(!firebaseCfg||!["signInWithPassword","signUp","sendOobCode","lookup"].includes(endpoint))throw Error("unavailable");
+ const r=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:"+endpoint+"?key="+encodeURIComponent(firebaseCfg.api_key),{method:"POST",headers:{"Content-Type":"application/json","X-Firebase-Locale":"ru"},body:JSON.stringify(body),credentials:"omit",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(12000)});
+ const data=await r.json();if(!r.ok)throw Error(data.error?.message?.split(" : ")[0]||"unavailable");return data;
+}
+function busy(value){authBusy=value;for(const id of ["firebaseLogin","firebaseRegister","firebaseReset","firebaseResend"])$(id).disabled=value;}
+function explain(e){const error=e.message;
+ if(["INVALID_LOGIN_CREDENTIALS","INVALID_PASSWORD","EMAIL_NOT_FOUND","USER_DISABLED"].includes(error))return "Не удалось войти. Проверьте почту и пароль.";
+ if(error==="EMAIL_EXISTS")return "Аккаунт уже существует. Войдите или восстановите пароль.";
+ if(error==="WEAK_PASSWORD"||error==="PASSWORD_DOES_NOT_MEET_REQUIREMENTS")return "Пароль не соответствует требованиям. Используйте минимум 8 символов.";
+ if(error==="TOO_MANY_ATTEMPTS_TRY_LATER"||error==="QUOTA_EXCEEDED")return "Слишком много попыток. Попробуйте позже.";
+ return "Не удалось выполнить действие. Попробуйте позже.";
+}
+async function emailAuth(mode){
+ if(authBusy||!firebaseCfg)return;
+ const email=$("authEmail").value.trim(),password=$("authPassword").value;
+ if(!$("authEmail").reportValidity())return;
+ if(mode!=="reset"&&mode!=="resend"&&!$("authPassword").reportValidity())return;
+ if(mode==="register"&&password.length<8){status("firebaseStatus","Придумайте пароль минимум из 8 символов.");return;}
+ busy(true);status("firebaseStatus","Подождите…");
+ try{
+  if(mode==="reset"){try{await firebaseCall("sendOobCode",{requestType:"PASSWORD_RESET",email});}catch(e){if(!["EMAIL_NOT_FOUND","INVALID_LOGIN_CREDENTIALS","USER_NOT_FOUND"].includes(e.message))throw e;}status("firebaseStatus","Если аккаунт существует, письмо для восстановления отправлено.");return;}
+  if(mode==="resend"){
+   if(!pendingVerification||pendingVerification.email!==email){status("firebaseStatus","Сначала войдите по почте и паролю.");return;}
+   await firebaseCall("sendOobCode",{requestType:"VERIFY_EMAIL",idToken:pendingVerification.idToken});status("firebaseStatus","Письмо отправлено. Подтвердите почту и войдите.");return;
+  }
+  pendingVerification=null;$("firebaseResend").hidden=true;
+  const auth=await firebaseCall(mode==="register"?"signUp":"signInWithPassword",{email,password,returnSecureToken:true});
+  $("authPassword").value="";
+  const info=await firebaseCall("lookup",{idToken:auth.idToken});
+  if(info.users?.[0]?.emailVerified!==true){
+   pendingVerification={email,idToken:auth.idToken};$("firebaseResend").hidden=false;
+   if(mode==="register"){await firebaseCall("sendOobCode",{requestType:"VERIFY_EMAIL",idToken:auth.idToken});}
+   status("firebaseStatus",mode==="register"?"Письмо отправлено. Подтвердите почту и войдите.":"Подтвердите почту, затем войдите снова.");return;
+  }
+  const response=await request("/api/auth/firebase",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({refresh_token:auth.refreshToken})});
+  if(!response.ok){const data=await response.json().catch(()=>({}));const messages={admin_enrollment_required:"Войдите старым кодом администратора один раз и подключите почту в кабинете.",account_mismatch:"Эта почта не совпадает с текущей учётной записью.",account_unavailable:"Аккаунт недоступен. Обратитесь в поддержку.",identity_already_linked:"Почта уже привязана к другой учётной записи.",email_changed_contact_support:"Почта аккаунта изменилась. Обратитесь в поддержку."};status("firebaseStatus",messages[data.error]||"Не удалось подтвердить сессию. Попробуйте снова.");if(data.error==="admin_enrollment_required")$("legacyAuth").open=true;return;}
+  pendingVerification=null;status("firebaseStatus","");await loadSession(true);
+ }catch(e){status("firebaseStatus",explain(e));}finally{busy(false);}
+}
+$("firebaseForm").addEventListener("submit",e=>{e.preventDefault();emailAuth("login");});
+$("firebaseRegister").addEventListener("click",()=>emailAuth("register"));
+$("firebaseReset").addEventListener("click",()=>emailAuth("reset"));
+$("firebaseResend").addEventListener("click",()=>emailAuth("resend"));
+$("firebaseConnect").addEventListener("click",()=>{const email=$("userEmail").textContent;show("login");$("authEmail").value=email;status("firebaseStatus","Войдите или создайте аккаунт с этой же почтой для привязки.");$("authEmail").focus();});
+async function setupFirebase(){
+ try{const r=await request("/api/auth/config");if(r.ok)firebaseCfg=(await r.json()).firebase;}catch{}
+ if(firebaseCfg&&/^AIza[A-Za-z0-9_-]{30,50}$/.test(firebaseCfg.api_key||"")){$("firebaseArea").hidden=false;$("legacyAuth").open=false;$("firebaseConnect").hidden=false;}else firebaseCfg=null;
+ await loadSession();
+}
 window.addEventListener("pageshow",e=>{if(e.persisted){show("loading");loadSession();}});
-loadSession();
+setupFirebase();
 </script>
 </body>
 </html>
