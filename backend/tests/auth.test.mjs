@@ -266,6 +266,14 @@ test("Firebase verified registration, existing grants, admin enrollment, revocat
  };
  async function exchange(token,cookie){return worker.fetch(new Request("https://sales-api.tocchhka.pro/api/auth/firebase",{method:"POST",headers:{Origin:ORIGIN,"Content-Type":"application/json",...cookie&&{Cookie:cookie}},body:JSON.stringify({refresh_token:token})}),env);}
  try{
+  const providerFetch=globalThis.fetch;
+  globalThis.fetch=async()=>{throw new Error("private diagnostic must not leak")};
+  const failed=await exchange("test-refresh-token-unknown-0123456789");
+  assert.equal(failed.status,503);assert.deepEqual(await failed.json(),{error:"unavailable",diagnostic:"refresh_network"});
+  globalThis.fetch=async()=>Response.json({}, {status:429});
+  const limited=await exchange("test-refresh-token-unknown-0123456789");
+  assert.equal(limited.status,503);assert.deepEqual(await limited.json(),{error:"unavailable",diagnostic:"refresh_quota"});
+  globalThis.fetch=providerFetch;
   const c=await (await call(env,"/api/auth/config")).json();assert.deepEqual(c.firebase,{api_key:env.FIREBASE_API_KEY,project_id:env.FIREBASE_PROJECT_ID});assert.equal(JSON.stringify(c).includes(env.FIREBASE_SESSION_KEY),false);
   await issue(sqlite,"existing");grant(sqlite,"existing-grant","existing","BASE",now()-10,now()+86400);
   assert.equal((await exchange("made-up-refresh-token-with-long-length")).status,401);
