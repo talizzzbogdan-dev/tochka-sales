@@ -27,13 +27,26 @@ class FirebaseServiceError extends Error {
 }
 async function google(url,contentType,body){
   const stage=url.startsWith("https://securetoken.googleapis.com/")?"refresh":"lookup";
-  let res;
+  // Use only standard fetch options; do not follow redirects with credential bodies.
+  // Some runtime/proxy combinations reject AbortSignal.timeout on outbound requests.
+  let timer;
   try {
-    res=await fetch(url,{method:"POST",headers:{"Content-Type":contentType},body,redirect:"error",signal:AbortSignal.timeout(12000)});
-  } catch(e) {throw new FirebaseServiceError(stage,e?.name==="TimeoutError"||e?.name==="AbortError"?"timeout":"network");}
-  if(res.status===400||res.status===401||res.status===403)return null;
-  if(!res.ok)throw new FirebaseServiceError(stage,res.status===429?"quota":"upstream");
-  try{return await res.json();}catch{throw new FirebaseServiceError(stage,"response");}
+    return await Promise.race([
+      (async()=>{
+        let res;
+        try{res=await fetch(url,{method:"POST",headers:{"Content-Type":contentType},body,redirect:"manual"});}
+        catch(e){
+          const msg=String(e?.message||"");
+          const kind=/dns|resolve|ENOTFOUND/i.test(msg)?"dns":/tls|ssl|certif/i.test(msg)?"tls":/redirect/i.test(msg)?"redirect":/abort|timeout|timed out/i.test(msg)?"timeout":/unsupported|not a function|not implemented/i.test(msg)?"runtime":"network";
+          throw new FirebaseServiceError(stage,kind);
+        }
+        if(res.status===400||res.status===401||res.status===403)return null;
+        if(!res.ok)throw new FirebaseServiceError(stage,res.status===429?"quota":res.status>=300&&res.status<400?"redirect":"upstream");
+        try{return await res.json();}catch{throw new FirebaseServiceError(stage,"response");}
+      })(),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new FirebaseServiceError(stage,"timeout")),12000);})
+    ]);
+  }finally{clearTimeout(timer);}
 }
 async function verifyRefresh(env,token){
   const cfg=firebaseConfig(env);if(!cfg||!validToken(token))return null;
