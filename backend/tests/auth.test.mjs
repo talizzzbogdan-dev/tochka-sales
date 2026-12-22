@@ -183,3 +183,36 @@ test("Workers KV backend adapter: upload, publication, binary download and revoc
  assert.equal((await call(env,"/api/learning/materials/"+material.id,{cookie:student})).status,404);
  assert.equal(kv.size,1);
 });
+
+test("student session lasts thirty days, renews near expiry, admin stays seven days",async()=>{
+ const {env,sqlite}=setup();
+ const student=await issue(sqlite,"rolling");
+ const login=await call(env,"/api/auth/exchange",{method:"POST",code:student});
+ assert.equal(login.status,200);
+ assert.match(login.headers.get("Set-Cookie"),/Max-Age=2592000$/);
+ const cookie=login.headers.get("Set-Cookie").split(";")[0];
+ assert.equal((await call(env,"/api/auth/me",{cookie})).headers.get("Set-Cookie"),null);
+ sqlite.prepare("UPDATE sessions SET expires_at=? WHERE user_id=?").run(now()+86400,"rolling");
+ const refresh=await call(env,"/api/auth/me",{cookie});
+ assert.equal(refresh.status,200);assert.match(refresh.headers.get("Set-Cookie"),/Max-Age=2592000$/);
+ assert.equal((await refresh.json()).user.role,"student");
+ const admin=await issue(sqlite,"operator","admin");
+ const a=await call(env,"/api/auth/exchange",{method:"POST",code:admin});
+ assert.match(a.headers.get("Set-Cookie"),/Max-Age=604800$/);
+ const ac=a.headers.get("Set-Cookie").split(";")[0];
+ sqlite.prepare("UPDATE sessions SET expires_at=? WHERE user_id=?").run(now()+100,"operator");
+ assert.equal((await call(env,"/api/auth/me",{cookie:ac})).headers.get("Set-Cookie"),null);
+ sqlite.prepare("UPDATE users SET active=0 WHERE id=?").run("rolling");
+ assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);
+});
+test("student rolling session is capped at 180 days and does not change subscription",async()=>{
+ const {env,sqlite}=setup(), t=now();
+ const cookie=await signIn(env,sqlite,"limited");
+ grant(sqlite,"expired-grant","limited","BASE",t-1000,t-1);
+ sqlite.prepare("UPDATE sessions SET created_at=?,expires_at=? WHERE user_id=?").run(t-179*86400,t+100,"limited");
+ const r=await call(env,"/api/auth/me",{cookie});
+ assert.equal(r.status,200);assert.match(r.headers.get("Set-Cookie"),/Max-Age=86[34][0-9][0-9]$/);
+ assert.equal((await (await call(env,"/api/learning/access",{cookie})).json()).access.modules,0);
+ sqlite.prepare("UPDATE sessions SET expires_at=? WHERE user_id=?").run(t-1,"limited");
+ assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);
+});
