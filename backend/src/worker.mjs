@@ -7,6 +7,7 @@ const STUDENT_MAX_SESSION_AGE = 180 * 86400;
 const STUDENT_REFRESH_THRESHOLD = 7 * 86400;
 const COOKIE = "__Host-tochka_session";
 const TOKEN = /^[a-f0-9]{64}$/;
+const READER_PAGES = Object.freeze({"TOCHKA_SALES_CASEBOOK_STUDENT.pdf":5,"TOCHKA_SALES_MODULE_01_STUDENT.pdf":6,"TOCHKA_SALES_MODULE_02_STUDENT.pdf":6,"TOCHKA_SALES_MODULE_03_STUDENT.pdf":3,"TOCHKA_SALES_MODULE_04_STUDENT.pdf":3,"TOCHKA_SALES_MODULE_05_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_06_STUDENT.pdf":3,"TOCHKA_SALES_MODULE_07_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_08_STUDENT.pdf":3,"TOCHKA_SALES_MODULE_09_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_10_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_11_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_12_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_13_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_14_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_15_STUDENT.pdf":2,"TOCHKA_SALES_MODULE_16_STUDENT.pdf":3});
 export const now = () => Math.floor(Date.now()/1000);
 export const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), x => x.toString(16).padStart(2,"0")).join("");
 export async function hash(token) {
@@ -37,6 +38,25 @@ function download(object,filename,origin){
   if(origin)Object.assign(headers,{"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Credentials":"true"});
   return new Response(object.body,{headers});
 }
+// Reader images are stored privately; originals are never returned for modules.
+function readerPages(asset){
+  if(asset.module_no==null || !Object.hasOwn(READER_PAGES,asset.filename))return 0;
+  const expected=asset.filename==="TOCHKA_SALES_CASEBOOK_STUDENT.pdf"?16:Number(asset.filename.match(/MODULE_(\d+)/)?.[1]);
+  return expected===asset.module_no?READER_PAGES[asset.filename]:0;
+}
+const xml=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
+async function renderReaderPage(storage,asset,page,user,origin){
+  const object=await storage.get("reader/v1/"+asset.filename+"/"+page);
+  if(!object)return null;
+  const b64=await new Response(object.body).text();
+  if(b64.length>1000000||!/^\/9j\/[A-Za-z0-9+/=]+$/.test(b64))return null;
+  const id=xml(user.email);
+  const mark=[160,420,680,940,1200,1460].map(y=>'<text x="595" y="'+y+'" text-anchor="middle" font-family="Arial,sans-serif" font-size="31" font-weight="bold" fill="#822b21" fill-opacity=".26" transform="rotate(-24 595 '+y+')">'+id+'</text>').join("");
+  const image='<svg xmlns="http://www.w3.org/2000/svg" width="1190" height="1684" viewBox="0 0 1190 1684"><image width="1190" height="1684" href="data:image/jpeg;base64,'+b64+'"/>'+mark+'<rect x="0" y="1647" width="1190" height="37" fill="#fff" fill-opacity=".9"/><text x="595" y="1673" font-family="Arial,sans-serif" font-size="20" text-anchor="middle" fill="#333">ТОЧКА SALES • '+id+' • '+page+'/'+readerPages(asset)+'</text></svg>';
+  const headers={"Content-Type":"image/svg+xml; charset=utf-8","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Vary":"Origin, Cookie","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; img-src data:; sandbox","X-Robots-Tag":"noindex, noarchive"};
+  if(origin)Object.assign(headers,{"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Credentials":"true"});
+  return new Response(image,{headers});
+}
 async function readCode(req) {
   if(req.headers.get("Content-Type")?.split(";")[0].trim()!=="application/json" || !req.body) return null;
   const reader=req.body.getReader();
@@ -63,7 +83,7 @@ export default {async fetch(req,env) {
   if(req.method==="POST" && !origin) return reply({error:"forbidden_origin"},403);
   try {
     const db=env.DB,t=now(),storage=materialStore(env);
-    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30}); }
+    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:1}); }
     if(req.method==="POST" && path==="/api/auth/exchange") {
       const code=await readCode(req);
       if(!code) return reply({error:"invalid_code"},400);
@@ -105,11 +125,11 @@ export default {async fetch(req,env) {
       const user=await currentUser(req,db,t);
       if(!user)return reply({error:"unauthorized"},401);
       const access=await userAccess(db,user,t);
-      const {results}=await db.prepare("SELECT id,title,module_no,product_sku FROM material_assets WHERE published=1 ORDER BY module_no,id").all();
-      const materials=storage?results.filter(a=>canRead(access,a)):[];
+      const {results}=await db.prepare("SELECT id,title,filename,module_no,product_sku FROM material_assets WHERE published=1 ORDER BY module_no,id").all();
+      const materials=storage?results.filter(a=>canRead(access,a)&&(a.module_no==null||readerPages(a)>0)).map(a=>({id:a.id,title:a.title,module_no:a.module_no,product_sku:a.product_sku,...a.module_no!=null?{reader_pages:readerPages(a)}:{}})):[];
       return reply({access,materials,payment_available:false});
     }
-    const assetMatch=path.match(/^\/api\/learning\/materials\/([A-Za-z0-9_-]{1,80})$/);
+    const assetMatch=path.match(/^\/api\/learning\/materials\/([A-Za-z0-9_-]{1,80})(?:\/page\/([1-9][0-9]?))?$/);
     if(req.method==="GET" && assetMatch) {
       const user=await currentUser(req,db,t);
       if(!user)return reply({error:"unauthorized"},401);
@@ -117,6 +137,14 @@ export default {async fetch(req,env) {
       const asset=await db.prepare("SELECT id,object_key,filename,module_no,product_sku FROM material_assets WHERE id=? AND published=1").bind(assetMatch[1]).first();
       if(!asset||!canRead(access,asset))return reply({error:"not_found"},404);
       if(!storage)return reply({error:"unavailable"},503);
+      if(asset.module_no!=null){
+        if(!assetMatch[2])return reply({error:"reader_only"},403);
+        const page=Number(assetMatch[2]);
+        if(page>readerPages(asset))return reply({error:"not_found"},404);
+        const result=await renderReaderPage(storage,asset,page,user,origin);
+        return result||reply({error:"page_unavailable"},503);
+      }
+      if(assetMatch[2])return reply({error:"not_found"},404);
       const object=await storage.get(asset.object_key);
       if(!object)return reply({error:"not_found"},404);
       return download(object,asset.filename,origin);
