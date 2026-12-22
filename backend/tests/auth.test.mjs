@@ -161,14 +161,15 @@ test("admin upload draft, publish, private entitlement enforcement, unpublish",a
  assert.equal((await call(env,file,{cookie:student})).status,404);
  assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/publish",student)).status,403);
  assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/publish",admin)).status,200);
- assert.equal(await (await call(env,file,{cookie:student})).text(),"Test material");
+ assert.equal((await call(env,file,{cookie:student})).status,403);
+ assert.equal((await call(env,file+"/page/1",{cookie:student})).status,404);
  const listing=await (await call(env,"/api/admin/materials",{cookie:admin})).json();
  assert.equal(listing.materials.length,1);assert.equal("object_key" in listing.materials[0],false);
  assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/unpublish",admin)).status,200);
  assert.equal((await call(env,file,{cookie:student})).status,404);
 });
 
-test("Workers KV backend adapter: upload, publication, binary download and revocation",async()=>{
+test("Workers KV backend adapter: upload, publication, original download blocked and revocation",async()=>{
  const {env,sqlite}=setup(),admin=await adminLogin(env,sqlite),student=await signIn(env,sqlite,"student");
  const kv=new Map();
  env.MATERIALS_KV={put:async(k,v)=>{assert.ok(v instanceof ArrayBuffer);kv.set(k,v)},get:async(k,options)=>{assert.equal(options.type,"stream");return kv.has(k)?new Response(kv.get(k)).body:null;},delete:async k=>kv.delete(k)};
@@ -178,7 +179,7 @@ test("Workers KV backend adapter: upload, publication, binary download and revoc
  assert.equal(kv.size,1);const t=now();grant(sqlite,"base","student","BASE",t-10,t+1000);
  assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/publish",admin)).status,200);
  const downloaded=await call(env,"/api/learning/materials/"+material.id,{cookie:student});
- assert.equal(downloaded.status,200);assert.deepEqual(new Uint8Array(await downloaded.arrayBuffer()),bytes);
+ assert.equal(downloaded.status,403);assert.equal((await downloaded.json()).error,"reader_only");
  assert.equal((await adminPost(env,"/api/admin/materials/"+material.id+"/unpublish",admin)).status,200);
  assert.equal((await call(env,"/api/learning/materials/"+material.id,{cookie:student})).status,404);
  assert.equal(kv.size,1);
@@ -215,4 +216,31 @@ test("student rolling session is capped at 180 days and does not change subscrip
  assert.equal((await (await call(env,"/api/learning/access",{cookie})).json()).access.modules,0);
  sqlite.prepare("UPDATE sessions SET expires_at=? WHERE user_id=?").run(t-1,"limited");
  assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);
+});
+
+test("reader denies original PDFs, watermarks each page, respects publication and entitlements",async()=>{
+ const {env,sqlite}=setup(),t=now(),student=await signIn(env,sqlite,"reader"),outsider=await signIn(env,sqlite,"outsider");
+ const asset="reader-asset",filename="TOCHKA_SALES_MODULE_01_STUDENT.pdf";
+ sqlite.prepare("INSERT INTO material_assets VALUES (?,?,?,?,?,?,?)").run(asset,"Lesson","private/original.pdf",filename,1,null,1);
+ grant(sqlite,"base","reader","BASE",t-10,t+1000);
+ const objects=new Map([["private/original.pdf","PDF original"],["reader/v1/"+filename+"/1","/9j/AAAA"]]);let fetched=[];
+ env.MATERIALS_KV={get:async k=>{fetched.push(k);return objects.has(k)?new Response(objects.get(k)).body:null}};
+ const url="/api/learning/materials/"+asset;
+ const list=await (await call(env,"/api/learning/access",{cookie:student})).json();
+ assert.equal(list.materials[0].reader_pages,6);assert.equal("filename" in list.materials[0],false);
+ assert.equal((await call(env,url,{cookie:student})).status,403);
+ assert.equal((await call(env,url+"/page/1")).status,401);
+ assert.equal((await call(env,url+"/page/1",{cookie:outsider})).status,404);
+ assert.equal((await call(env,url+"/page/7",{cookie:student})).status,404);
+ assert.deepEqual(fetched,[]);
+ const page=await call(env,url+"/page/1",{cookie:student});assert.equal(page.status,200);
+ assert.match(page.headers.get("Content-Type"),/^image\/svg\+xml/);
+ assert.equal(page.headers.get("Cache-Control"),"private, no-store");
+ const svg=await page.text();assert.match(svg,/reader@example.com/);assert.match(svg,/data:image\/jpeg;base64,/);assert.doesNotMatch(svg,/PDF original/);
+ assert.equal((await call(env,url+"/page/2",{cookie:student})).status,503);
+ sqlite.prepare("UPDATE material_assets SET published=0 WHERE id=?").run(asset);
+ assert.equal((await call(env,url+"/page/1",{cookie:student})).status,404);
+ sqlite.prepare("UPDATE material_assets SET published=1 WHERE id=?").run(asset);
+ sqlite.prepare("UPDATE entitlements SET revoked_at=? WHERE id=?").run(now(),"base");
+ assert.equal((await call(env,url+"/page/1",{cookie:student})).status,404);
 });
