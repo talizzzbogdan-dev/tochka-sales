@@ -83,9 +83,14 @@ export default {async fetch(req,env) {
   if(req.method==="POST" && !origin) return reply({error:"forbidden_origin"},403);
   try {
     const db=env.DB,t=now(),storage=materialStore(env);
-    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:2,firebase_enabled:!!firebaseConfig(env)}); }
+    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:2,firebase_enabled:!!firebaseConfig(env),firebase_diagnostics:1}); }
     if(req.method==="GET" && path==="/api/auth/config") return reply({firebase:firebaseConfig(env)});
-    if(req.method==="POST" && path==="/api/auth/firebase") return await exchangeFirebase({req,env,db,t,reply,hash,randomToken,current:await currentUser(req,db,t,env),cookie,studentTTL:STUDENT_SESSION_TTL,adminTTL:ADMIN_SESSION_TTL});
+    if(req.method==="POST" && path==="/api/auth/firebase") {
+      let current;
+      try{current=await currentUser(req,db,t,env);}
+      catch{return reply({error:"unavailable",diagnostic:"existing_session"},503);}
+      return await exchangeFirebase({req,env,db,t,reply,hash,randomToken,current,cookie,studentTTL:STUDENT_SESSION_TTL,adminTTL:ADMIN_SESSION_TTL});
+    }
     if(req.method==="POST" && path==="/api/auth/exchange") {
       const code=await readCode(req);
       if(!code) return reply({error:"invalid_code"},400);
