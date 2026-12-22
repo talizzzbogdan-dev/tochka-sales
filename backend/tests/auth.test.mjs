@@ -6,6 +6,7 @@ import worker,{hash,randomToken,now} from "../src/worker.mjs";
 const ORIGIN="https://sales.tocchhka.pro";
 function setup(){
  const sqlite=new DatabaseSync(":memory:");sqlite.exec(readFileSync(new URL("../migrations/0001_auth.sql",import.meta.url),"utf8"));sqlite.exec(readFileSync(new URL("../migrations/0002_access.sql",import.meta.url),"utf8"));sqlite.exec(readFileSync(new URL("../migrations/0003_admin.sql",import.meta.url),"utf8"));
+ sqlite.exec(readFileSync(new URL("../migrations/0004_clerk_auth.sql",import.meta.url),"utf8"));
  const db={prepare(sql){return {bind(...args){return {first:async()=>sqlite.prepare(sql).get(...args)||null,all:async()=>({results:sqlite.prepare(sql).all(...args)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}),sql,args}},first:async()=>sqlite.prepare(sql).get()||null,all:async()=>({results:sqlite.prepare(sql).all()})}},async batch(stmts){sqlite.exec("BEGIN");try{const results=stmts.map(s=>({meta:{changes:Number(sqlite.prepare(s.sql).run(...s.args).changes)}}));sqlite.exec("COMMIT");return results;}catch(e){sqlite.exec("ROLLBACK");throw e;}}};
  return {sqlite,env:{DB:db,APP_ORIGIN:ORIGIN}};
 }
@@ -243,4 +244,49 @@ test("reader denies original PDFs, serves clean pages without watermarks, respec
  sqlite.prepare("UPDATE material_assets SET published=1 WHERE id=?").run(asset);
  sqlite.prepare("UPDATE entitlements SET revoked_at=? WHERE id=?").run(now(),"base");
  assert.equal((await call(env,url+"/page/1",{cookie:student})).status,404);
+});
+
+test("Clerk verified email migration, registration, admin enrollment, revocation and JWT validation",async()=>{
+ const {env,sqlite}=setup();
+ const issuer="https://clerk.tocchhka.pro";
+ Object.assign(env,{CLERK_ENABLED:"true",CLERK_ISSUER:issuer,CLERK_PUBLISHABLE_KEY:"pk_live_"+btoa("clerk.tocchhka.pro$"),CLERK_SECRET_KEY:"sk_live_test_only"});
+ const kp=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]);
+ const jwk={...await crypto.subtle.exportKey("jwk",kp.publicKey),kid:"test-key",alg:"RS256",use:"sig"};
+ const users=new Map(),sessions=new Map();
+ function profile(name,email,verified=true){const id="user_"+name,sid="sess_"+name;users.set(id,{id,primary_email_address_id:"email_"+name,email_addresses:[{id:"email_"+name,email_address:email,verification:{status:verified?"verified":"unverified"}}]});sessions.set(sid,{id:sid,user_id:id,status:"active",expire_at:Date.now()+3600000});return {id,sid};}
+ const oldFetch=globalThis.fetch;globalThis.fetch=async (url,options)=>{
+   if(url===issuer+"/.well-known/jwks.json")return Response.json({keys:[jwk]});
+   if(!String(url).startsWith("https://api.clerk.com/v1/"))throw Error("unexpected URL");
+   assert.equal(options.headers.Authorization, "Bearer sk_live_test_only");
+   const u=new URL(url),parts=u.pathname.split("/");
+   const value=parts[2]==="users"?users.get(parts[3]):sessions.get(parts[3]);
+   if(parts[4]==="revoke"&&value){value.status="revoked";}
+   return value?Response.json(value):Response.json({}, {status:404});
+ };
+ const b64=value=>Buffer.from(value).toString("base64url");
+ async function jwt(user,override={}){const data=b64(JSON.stringify({alg:"RS256",kid:"test-key"}))+"."+b64(JSON.stringify({iss:issuer,azp:ORIGIN,sub:user.id,sid:user.sid,exp:now()+60,nbf:now()-1,...override}));return data+"."+b64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",kp.privateKey,new TextEncoder().encode(data)));}
+ async function exchange(token,cookie){return worker.fetch(new Request("https://api.sales.tocchhka.pro/api/auth/clerk",{method:"POST",headers:{Origin:ORIGIN,"Content-Type":"application/json",...cookie&&{Cookie:cookie}},body:JSON.stringify({token})}),env);}
+ try{
+  const c=await (await call(env,"/api/auth/config")).json();assert.deepEqual(c.clerk,{issuer,publishable_key:env.CLERK_PUBLISHABLE_KEY});assert.equal(JSON.stringify(c).includes(env.CLERK_SECRET_KEY),false);
+  await issue(sqlite,"existing");grant(sqlite,"existing-grant","existing","BASE",now()-10,now()+86400);
+  const a=profile("existing","existing@example.com");
+  assert.equal((await exchange(await jwt(a,{azp:"https://evil.example"}))).status,401);
+  assert.equal((await exchange(await jwt(a,{exp:now()-2}))).status,401);
+  assert.equal((await exchange(await jwt(a,{iss:"https://evil.example"}))).status,401);
+  const valid=await jwt(a);assert.equal((await exchange(valid.slice(0,-8)+"AAAAAAAA")).status,401);
+  const login=await exchange(valid);assert.equal(login.status,200);const cookie=login.headers.get("Set-Cookie").split(";")[0];
+  assert.equal((await (await call(env,"/api/auth/me",{cookie})).json()).user.id,"existing");
+  assert.equal((await (await call(env,"/api/learning/access",{cookie})).json()).access.plan.sku,"BASE");
+  assert.equal((await call(env,"/api/admin/check",{cookie})).status,403);
+  const duplicate=profile("duplicate","existing@example.com");assert.equal((await exchange(await jwt(duplicate))).status,409);
+  const b=profile("new","new@example.com");const newLogin=await exchange(await jwt(b));assert.equal(newLogin.status,200);const newCookie=newLogin.headers.get("Set-Cookie").split(";")[0];assert.equal((await (await call(env,"/api/learning/access",{cookie:newCookie})).json()).access.modules,0);
+  const unverified=profile("unverified","unverified@example.com",false);assert.equal((await exchange(await jwt(unverified))).status,403);assert.equal(sqlite.prepare("SELECT count(*) n FROM users WHERE email=?").get("unverified@example.com").n,0);
+  const code=await issue(sqlite,"owner","admin");const owner=profile("owner","owner@example.com");assert.equal((await exchange(await jwt(owner))).status,403);
+  const legacy=await call(env,"/api/auth/exchange",{method:"POST",code});const legacyCookie=legacy.headers.get("Set-Cookie").split(";")[0];
+  const admin=await exchange(await jwt(owner),legacyCookie);assert.equal(admin.status,200);const adminCookie=admin.headers.get("Set-Cookie").split(";")[0];assert.equal((await call(env,"/api/admin/check",{cookie:adminCookie})).status,200);
+  assert.equal((await exchange(await jwt(owner))).status,200);
+  sessions.get(a.sid).status="revoked";assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);assert.equal((await call(env,"/api/learning/access",{cookie})).status,401);
+  assert.equal((await call(env,"/api/auth/logout",{method:"POST",cookie:newCookie})).status,200);assert.equal(sessions.get(b.sid).status,"revoked");
+  env.CLERK_ENABLED="false";assert.equal((await call(env,"/api/admin/check",{cookie:adminCookie})).status,401);assert.equal((await call(env,"/api/admin/check",{cookie:legacyCookie})).status,200);
+ }finally{globalThis.fetch=oldFetch;}
 });
