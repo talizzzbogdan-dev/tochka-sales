@@ -6,6 +6,7 @@ import worker,{hash,randomToken,now} from "../src/worker.mjs";
 const ORIGIN="https://sales.tocchhka.pro";
 function setup(){
  const sqlite=new DatabaseSync(":memory:");sqlite.exec(readFileSync(new URL("../migrations/0001_auth.sql",import.meta.url),"utf8"));sqlite.exec(readFileSync(new URL("../migrations/0002_access.sql",import.meta.url),"utf8"));sqlite.exec(readFileSync(new URL("../migrations/0003_admin.sql",import.meta.url),"utf8"));
+ sqlite.exec(readFileSync(new URL("../migrations/0004_firebase_auth.sql",import.meta.url),"utf8"));
  const db={prepare(sql){return {bind(...args){return {first:async()=>sqlite.prepare(sql).get(...args)||null,all:async()=>({results:sqlite.prepare(sql).all(...args)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}),sql,args}},first:async()=>sqlite.prepare(sql).get()||null,all:async()=>({results:sqlite.prepare(sql).all()})}},async batch(stmts){sqlite.exec("BEGIN");try{const results=stmts.map(s=>({meta:{changes:Number(sqlite.prepare(s.sql).run(...s.args).changes)}}));sqlite.exec("COMMIT");return results;}catch(e){sqlite.exec("ROLLBACK");throw e;}}};
  return {sqlite,env:{DB:db,APP_ORIGIN:ORIGIN}};
 }
@@ -243,4 +244,48 @@ test("reader denies original PDFs, serves clean pages without watermarks, respec
  sqlite.prepare("UPDATE material_assets SET published=1 WHERE id=?").run(asset);
  sqlite.prepare("UPDATE entitlements SET revoked_at=? WHERE id=?").run(now(),"base");
  assert.equal((await call(env,url+"/page/1",{cookie:student})).status,404);
+});
+
+test("Firebase verified registration, existing grants, admin enrollment, revocation and encrypted session",async()=>{
+ const {env,sqlite}=setup();
+ Object.assign(env,{FIREBASE_ENABLED:"true",FIREBASE_PROJECT_ID:"tochka-test",FIREBASE_API_KEY:"AIza"+ "a".repeat(35),FIREBASE_SESSION_KEY:"a".repeat(64)});
+ const profiles=new Map();
+ function profile(name,email,verified=true){const t="test-refresh-token-"+name+"-0123456789";profiles.set(t,{uid:"uid_"+name,email,verified,active:true,project:env.FIREBASE_PROJECT_ID});return t;}
+ const b64=value=>Buffer.from(JSON.stringify(value)).toString("base64url");
+ const oldFetch=globalThis.fetch;globalThis.fetch=async (url,options)=>{
+  const u=new URL(url);assert.equal(u.searchParams.get("key"),env.FIREBASE_API_KEY);
+  if(u.hostname==="securetoken.googleapis.com"){
+    const token=new URLSearchParams(options.body).get("refresh_token"),p=profiles.get(token);
+    if(!p?.active)return Response.json({}, {status:400});
+    return Response.json({user_id:p.uid,refresh_token:token,id_token:"e30."+b64({aud:p.project,iss:"https://securetoken.google.com/"+p.project,sub:p.uid,exp:now()+3600})+".mock-google"});
+  }
+  assert.equal(u.hostname,"identitytoolkit.googleapis.com");
+  const uid=JSON.parse(Buffer.from(JSON.parse(options.body).idToken.split(".")[1],"base64url")).sub;
+  const p=[...profiles.values()].find(x=>x.uid===uid);
+  return Response.json({users:[{localId:p.uid,email:p.email,emailVerified:p.verified,disabled:!p.active}]});
+ };
+ async function exchange(token,cookie){return worker.fetch(new Request("https://sales-api.tocchhka.pro/api/auth/firebase",{method:"POST",headers:{Origin:ORIGIN,"Content-Type":"application/json",...cookie&&{Cookie:cookie}},body:JSON.stringify({refresh_token:token})}),env);}
+ try{
+  const c=await (await call(env,"/api/auth/config")).json();assert.deepEqual(c.firebase,{api_key:env.FIREBASE_API_KEY,project_id:env.FIREBASE_PROJECT_ID});assert.equal(JSON.stringify(c).includes(env.FIREBASE_SESSION_KEY),false);
+  await issue(sqlite,"existing");grant(sqlite,"existing-grant","existing","BASE",now()-10,now()+86400);
+  assert.equal((await exchange("made-up-refresh-token-with-long-length")).status,401);
+  const wrong=profile("wrong","wrong@example.com");profiles.get(wrong).project="foreign-project";assert.equal((await exchange(wrong)).status,401);
+  const a=profile("existing","existing@example.com");const login=await exchange(a);assert.equal(login.status,200);assert.match(login.headers.get("Set-Cookie"),/Max-Age=2592000/);const cookie=login.headers.get("Set-Cookie").split(";")[0];
+  const row=sqlite.prepare("SELECT encrypted_refresh FROM firebase_sessions").get();assert.ok(row.encrypted_refresh);assert.equal(row.encrypted_refresh.includes(a),false);
+  assert.equal((await (await call(env,"/api/auth/me",{cookie})).json()).user.id,"existing");
+  assert.equal((await (await call(env,"/api/learning/access",{cookie})).json()).access.plan.sku,"BASE");
+  assert.equal((await call(env,"/api/admin/check",{cookie})).status,403);
+  const duplicate=profile("duplicate","existing@example.com");assert.equal((await exchange(duplicate)).status,409);
+  const b=profile("new","new@example.com");const newLogin=await exchange(b);assert.equal(newLogin.status,200);const newCookie=newLogin.headers.get("Set-Cookie").split(";")[0];assert.equal((await (await call(env,"/api/learning/access",{cookie:newCookie})).json()).access.modules,0);
+  const unverified=profile("unverified","unverified@example.com",false);assert.equal((await exchange(unverified)).status,403);assert.equal(sqlite.prepare("SELECT count(*) n FROM users WHERE email=?").get("unverified@example.com").n,0);
+  const code=await issue(sqlite,"owner","admin");const owner=profile("owner","owner@example.com");assert.equal((await exchange(owner)).status,403);
+  const legacy=await call(env,"/api/auth/exchange",{method:"POST",code});const legacyCookie=legacy.headers.get("Set-Cookie").split(";")[0];const admin=await exchange(owner,legacyCookie);assert.equal(admin.status,200);const adminCookie=admin.headers.get("Set-Cookie").split(";")[0];
+  assert.equal((await call(env,"/api/admin/check",{cookie:adminCookie})).status,200);assert.equal((await exchange(owner)).status,200);
+  sqlite.prepare("UPDATE firebase_sessions SET checked_at=?").run(now()-8*86400);
+  assert.equal((await call(env,"/api/auth/me",{cookie})).status,200);
+  profiles.get(a).active=false;sqlite.prepare("UPDATE firebase_sessions SET checked_at=? WHERE firebase_uid=?").run(now()-301,"uid_existing");
+  assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);assert.equal((await call(env,"/api/learning/access",{cookie})).status,401);
+  assert.equal((await call(env,"/api/auth/logout",{method:"POST",cookie:newCookie})).status,200);assert.equal((await call(env,"/api/auth/me",{cookie:newCookie})).status,401);
+  env.FIREBASE_ENABLED="false";assert.equal((await call(env,"/api/admin/check",{cookie:adminCookie})).status,401);assert.equal((await call(env,"/api/admin/check",{cookie:legacyCookie})).status,200);
+ }finally{globalThis.fetch=oldFetch;}
 });
