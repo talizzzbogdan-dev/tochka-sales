@@ -254,6 +254,7 @@ test("Firebase verified registration, existing grants, admin enrollment, revocat
  const b64=value=>Buffer.from(JSON.stringify(value)).toString("base64url");
  const oldFetch=globalThis.fetch;globalThis.fetch=async (url,options)=>{
   const u=new URL(url);assert.equal(u.searchParams.get("key"),env.FIREBASE_API_KEY);
+  assert.equal(options.redirect,"manual");assert.equal(options.signal,undefined);
   if(u.hostname==="securetoken.googleapis.com"){
     const token=new URLSearchParams(options.body).get("refresh_token"),p=profiles.get(token);
     if(!p?.active)return Response.json({}, {status:400});
