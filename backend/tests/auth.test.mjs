@@ -218,7 +218,7 @@ test("student rolling session is capped at 180 days and does not change subscrip
  assert.equal((await call(env,"/api/auth/me",{cookie})).status,401);
 });
 
-test("reader denies original PDFs, watermarks each page, respects publication and entitlements",async()=>{
+test("reader denies original PDFs, serves clean pages without watermarks, respects publication and entitlements",async()=>{
  const {env,sqlite}=setup(),t=now(),student=await signIn(env,sqlite,"reader"),outsider=await signIn(env,sqlite,"outsider");
  const asset="reader-asset",filename="TOCHKA_SALES_MODULE_01_STUDENT.pdf";
  sqlite.prepare("INSERT INTO material_assets VALUES (?,?,?,?,?,?,?)").run(asset,"Lesson","private/original.pdf",filename,1,null,1);
@@ -236,7 +236,7 @@ test("reader denies original PDFs, watermarks each page, respects publication an
  const page=await call(env,url+"/page/1",{cookie:student});assert.equal(page.status,200);
  assert.match(page.headers.get("Content-Type"),/^image\/svg\+xml/);
  assert.equal(page.headers.get("Cache-Control"),"private, no-store");
- const svg=await page.text();assert.match(svg,/reader@example.com/);assert.match(svg,/data:image\/jpeg;base64,/);assert.doesNotMatch(svg,/PDF original/);
+ const svg=await page.text();assert.doesNotMatch(svg,/reader@example.com|<text\b|<rect\b/);assert.match(svg,/data:image\/jpeg;base64,/);assert.doesNotMatch(svg,/PDF original/);
  assert.equal((await call(env,url+"/page/2",{cookie:student})).status,503);
  sqlite.prepare("UPDATE material_assets SET published=0 WHERE id=?").run(asset);
  assert.equal((await call(env,url+"/page/1",{cookie:student})).status,404);
