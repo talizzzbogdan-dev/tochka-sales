@@ -22,11 +22,18 @@ async function unseal(env,value,digest,uid){
   const [iv,data]=value.split(".");
   return dec.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:unbase64(iv),additionalData:aad(digest,uid)},await cipherKey(env),unbase64(data)));
 }
+class FirebaseServiceError extends Error {
+  constructor(stage,kind){super("Firebase service unavailable");this.stage=stage;this.kind=kind;}
+}
 async function google(url,contentType,body){
-  const res=await fetch(url,{method:"POST",headers:{"Content-Type":contentType},body,redirect:"error",signal:AbortSignal.timeout(8000)});
+  const stage=url.startsWith("https://securetoken.googleapis.com/")?"refresh":"lookup";
+  let res;
+  try {
+    res=await fetch(url,{method:"POST",headers:{"Content-Type":contentType},body,redirect:"error",signal:AbortSignal.timeout(12000)});
+  } catch(e) {throw new FirebaseServiceError(stage,e?.name==="TimeoutError"||e?.name==="AbortError"?"timeout":"network");}
   if(res.status===400||res.status===401||res.status===403)return null;
-  if(!res.ok)throw Error("firebase unavailable");
-  return res.json();
+  if(!res.ok)throw new FirebaseServiceError(stage,res.status===429?"quota":"upstream");
+  try{return await res.json();}catch{throw new FirebaseServiceError(stage,"response");}
 }
 async function verifyRefresh(env,token){
   const cfg=firebaseConfig(env);if(!cfg||!validToken(token))return null;
@@ -70,10 +77,13 @@ export async function firebaseSessionActive(env,db,digest,t,user){
 }
 export async function exchangeFirebase({req,env,db,t,reply,hash,randomToken,current,cookie,studentTTL,adminTTL}){
   if(!firebaseConfig(env))return reply({error:"firebase_unavailable"},503);
+  let stage="provider";
+  try{
   const profile=await verifyRefresh(env,(await body(req))?.refresh_token);
   if(!profile)return reply({error:"invalid_firebase_session"},401);
   if(!profile.verified)return reply({error:"email_not_verified"},403);
   const {uid,email}=profile;
+  stage="identity";
   let link=await db.prepare("SELECT u.id,u.email,u.role,u.active FROM firebase_identities f JOIN users u ON u.id=f.user_id WHERE f.firebase_uid=?").bind(uid).first();
   if(link&&normalizeEmail(link.email)!==email)return reply({error:"email_changed_contact_support"},403);
   if(!link){
@@ -90,11 +100,19 @@ export async function exchangeFirebase({req,env,db,t,reply,hash,randomToken,curr
     if(!link||link.id!==target.id)return reply({error:"identity_already_linked"},409);
   }
   if(!link.active||normalizeEmail(link.email)!==email||(current&&current.id!==link.id))return reply({error:"account_unavailable"},403);
+  stage="crypto";
   const token=randomToken(),digest=await hash(token),ttl=link.role==="admin"?adminTTL:studentTTL;
+  const encrypted=await seal(env,profile.refresh,digest,uid);
+  stage="session";
   const result=await db.batch([
     db.prepare("INSERT INTO sessions(token_hash,user_id,expires_at,created_at) SELECT ?,id,?,? FROM users WHERE id=? AND active=1").bind(digest,t+ttl,t,link.id),
-    db.prepare("INSERT INTO firebase_sessions(token_hash,firebase_uid,encrypted_refresh,checked_at) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash=?)").bind(digest,uid,await seal(env,profile.refresh,digest,uid),t,digest)
+    db.prepare("INSERT INTO firebase_sessions(token_hash,firebase_uid,encrypted_refresh,checked_at) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash=?)").bind(digest,uid,encrypted,t,digest)
   ]);
   if(result[0].meta.changes!==1||result[1].meta.changes!==1)return reply({error:"account_unavailable"},403);
   return reply({ok:true},200,{"Set-Cookie":cookie(token,ttl)});
+  }catch(e){
+    // Public diagnostic categories only. Do not emit tokens, email, SQL or exception messages.
+    const diagnostic=e instanceof FirebaseServiceError?e.stage+"_"+e.kind:stage;
+    return reply({error:"unavailable",diagnostic},503);
+  }
 }
