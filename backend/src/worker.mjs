@@ -1,7 +1,10 @@
 import { materialStore } from "./material-storage.mjs";
 import { administer } from "./admin.mjs";
 import { PLANS, PRODUCTS, resolveAccess, canRead } from "./catalog.mjs";
-const SESSION_TTL = 7 * 86400;
+const ADMIN_SESSION_TTL = 7 * 86400;
+const STUDENT_SESSION_TTL = 30 * 86400;
+const STUDENT_MAX_SESSION_AGE = 180 * 86400;
+const STUDENT_REFRESH_THRESHOLD = 7 * 86400;
 const COOKIE = "__Host-tochka_session";
 const TOKEN = /^[a-f0-9]{64}$/;
 export const now = () => Math.floor(Date.now()/1000);
@@ -66,15 +69,31 @@ export default {async fetch(req,env) {
       if(!code) return reply({error:"invalid_code"},400);
       const codeHash=await hash(code), token=randomToken(), tokenHash=await hash(token);
       const results=await db.batch([
-        db.prepare("INSERT INTO sessions(token_hash,user_id,expires_at,created_at) SELECT ?,c.user_id,?,? FROM login_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=? AND c.used_at IS NULL AND c.expires_at>? AND u.active=1").bind(tokenHash,t+SESSION_TTL,t,codeHash,t),
+        db.prepare("INSERT INTO sessions(token_hash,user_id,expires_at,created_at) SELECT ?,c.user_id,CASE WHEN u.role='student' THEN ? ELSE ? END,? FROM login_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=? AND c.used_at IS NULL AND c.expires_at>? AND u.active=1").bind(tokenHash,t+STUDENT_SESSION_TTL,t+ADMIN_SESSION_TTL,t,codeHash,t),
         db.prepare("UPDATE login_codes SET used_at=? WHERE code_hash=? AND EXISTS (SELECT 1 FROM sessions WHERE token_hash=?)").bind(t,codeHash,tokenHash)
       ]);
       if(results[0].meta.changes!==1 || results[1].meta.changes!==1) return reply({error:"invalid_or_expired_code"},401);
-      return reply({ok:true},200,{"Set-Cookie":cookie(token,SESSION_TTL)});
+      const session=await db.prepare("SELECT expires_at FROM sessions WHERE token_hash=?").bind(tokenHash).first();
+      if(!session)return reply({error:"unavailable"},503);
+      return reply({ok:true},200,{"Set-Cookie":cookie(token,session.expires_at-t)});
     }
     if(req.method==="GET" && path==="/api/auth/me") {
-      const user=await currentUser(req,db,t);
-      return user ? reply({user}) : reply({error:"unauthorized"},401);
+      const token=readCookie(req);
+      if(!token)return reply({error:"unauthorized"},401);
+      const tokenHash=await hash(token);
+      const session=await db.prepare("SELECT u.id,u.email,u.role,s.expires_at,s.created_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1").bind(tokenHash,t).first();
+      if(!session)return reply({error:"unauthorized"},401);
+      const user={id:session.id,email:session.email,role:session.role};
+      // Renew only authenticated student sessions from the configured application.
+      // Admin sessions retain their existing seven-day limit.
+      if(origin && session.role==="student" && session.expires_at-t<=STUDENT_REFRESH_THRESHOLD){
+        const expiry=Math.min(t+STUDENT_SESSION_TTL,session.created_at+STUDENT_MAX_SESSION_AGE);
+        if(expiry>session.expires_at){
+          const result=await db.prepare("UPDATE sessions SET expires_at=? WHERE token_hash=? AND expires_at=? AND expires_at>? AND EXISTS (SELECT 1 FROM users WHERE id=sessions.user_id AND active=1 AND role='student')").bind(expiry,tokenHash,session.expires_at,t).run();
+          if(result.meta.changes===1)return reply({user},200,{"Set-Cookie":cookie(token,expiry-t)});
+        }
+      }
+      return reply({user});
     }
     if(req.method==="POST" && path==="/api/auth/logout") {
       const token=readCookie(req);
