@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
 <meta name="description" content="Личный кабинет ученика ТОЧКА SALES ACADEMY.">
 <title>Кабинет | ТОЧКА SALES ACADEMY</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -32,12 +33,12 @@
 <section id="unavailable" class="login-layout" hidden><div class="intro"><span class="mono">SALES ACADEMY / Кабинет</span><h1>не удалось<br>подключиться<span class="dot"></span></h1><p>Сервер кабинета временно недоступен. Попробуйте ещё раз.</p><div class="actions"><button id="retry" class="btn" type="button">Повторить</button><a class="btn secondary" href="../academy/">В Academy</a></div></div></section>
 <section id="login" class="login-layout" hidden>
 <div class="intro"><span class="mono">SALES ACADEMY / Кабинет</span><h1>твоя система<br>продаж<span class="dot"></span></h1><p>Войдите в личный кабинет, чтобы открыть свою учётную запись и программу обучения.</p></div>
-<div class="panel form"><h2>Вход в кабинет</h2><p class="muted">Вставьте одноразовый код, полученный от организатора. Он действует 30 минут и используется один раз.</p>
+<div class="panel form"><h2>Вход в кабинет</h2><div id="clerkArea" hidden><p class="muted">Войдите по почте или создайте аккаунт. Доступ к урокам активируется отдельно.</p><button id="clerkOpen" class="btn" type="button">Войти или зарегистрироваться</button><div id="clerkWidget"></div><p id="clerkStatus" class="status" role="status" hidden></p></div><details id="legacyAuth" open><summary>Вход по ранее выданному коду</summary><p class="muted">Резервный способ входа для существующих аккаунтов.</p>
 <form id="loginForm" class="form"><label for="code">Код приглашения</label><input id="code" name="code" type="password" maxlength="64" required autocomplete="one-time-code" spellcheck="false" autocapitalize="off" placeholder="64 символа"><button id="loginBtn" class="btn" type="submit">Войти</button></form>
-<p id="loginStatus" class="status" role="status" hidden></p><p class="muted">Нет кода или срок истёк? <a href="https://t.me/pluuuto">Написать в поддержку</a>.</p></div>
+<p id="loginStatus" class="status" role="status" hidden></p><p class="muted">Нет кода или срок истёк? <a href="https://t.me/pluuuto">Написать в поддержку</a>.</p></details></div>
 </section>
 <section id="dashboard" hidden>
-<div class="dashboard-head"><div><span class="mono">SALES ACADEMY / Личный кабинет</span><h1>твоё обучение<span class="dot"></span></h1></div><div class="actions"><a id="adminLink" class="btn" href="../admin/" hidden>Управление</a><button id="logout" type="button" class="btn secondary">Выйти</button></div></div>
+<div class="dashboard-head"><div><span class="mono">SALES ACADEMY / Личный кабинет</span><h1>твоё обучение<span class="dot"></span></h1></div><div class="actions"><a id="adminLink" class="btn" href="../admin/" hidden>Управление</a><button id="clerkConnect" class="btn secondary" type="button" hidden>Подключить вход по почте</button><button id="logout" type="button" class="btn secondary">Выйти</button></div></div>
 <p id="dashboardStatus" class="status" role="status" hidden></p>
 <div class="layout"><div class="stack"><div class="module-title"><h2>Программа</h2><p class="muted">16 модулей · 4 блока</p></div><p class="note">Материалы открываются при действующем доступе. Вопросы об обучении и продлении — в Telegram.</p><div id="modules" class="stack"></div></div>
 <aside class="aside"><div class="panel"><p class="mono">Учётная запись</p><h3 id="userEmail" class="email"></h3><span id="userRole" class="pill"></span></div><div class="panel"><p class="mono">Доступ к обучению</p><h3 id="planTitle">Проверяем доступ…</h3><p class="muted" id="planDetail">Проверяем условия доступа…</p><div id="purchases" class="muted"></div></div><div class="panel"><h3>Нужна помощь?</h3><p class="muted">Вопросы о программе и доступе.</p><a class="btn secondary" style="margin-top:14px" href="https://t.me/pluuuto">Написать</a></div></aside></div>
@@ -114,8 +115,46 @@ $("loginForm").addEventListener("submit",async e=>{
  catch{status("loginStatus","Не удалось подключиться к серверу. Попробуйте чуть позже.");}finally{$("loginBtn").disabled=false;}
 });
 $("logout").addEventListener("click",async()=>{$("logout").disabled=true;try{const r=await request("/api/auth/logout",{method:"POST"});if(!r.ok)throw Error("unavailable");closeReader();++accessGeneration;$("purchases").replaceChildren();$("userEmail").textContent="";$("userRole").textContent="";$("modules").replaceChildren();$("code").value="";show("login");status("loginStatus","Вы вышли из аккаунта.");}catch{status("dashboardStatus","Не удалось завершить сессию. Повторите выход.");}finally{$("logout").disabled=false;}});
+let clerkCfg=null, clerkStarted=null, exchanging=false;
+const clerkReturn=location.origin+location.pathname+"?clerk=1";
+function appendProviderScript(src,key){
+ return new Promise((resolve,reject)=>{const script=document.createElement("script");script.src=src;script.async=true;script.crossOrigin="anonymous";if(key)script.dataset.clerkPublishableKey=key;script.onload=resolve;script.onerror=reject;document.head.append(script)});
+}
+async function provider(){
+ if(!clerkCfg)throw Error("unavailable");
+ if(!clerkStarted)clerkStarted=(async()=>{
+   const u=new URL(clerkCfg.issuer);if(u.protocol!=="https:"||u.origin!==clerkCfg.issuer||!u.hostname.endsWith(".tocchhka.pro"))throw Error("configuration");
+   await appendProviderScript(u.origin+"/npm/@clerk/ui@1/dist/ui.browser.js");
+   await appendProviderScript(u.origin+"/npm/@clerk/clerk-js@6/dist/clerk.browser.js",clerkCfg.publishable_key);
+   await window.Clerk.load();return window.Clerk;
+ })().catch(e=>{clerkStarted=null;throw e;});
+ return clerkStarted;
+}
+async function startClerk(){
+ if(exchanging)return;exchanging=true;show("login");$("clerkArea").hidden=false;$("clerkOpen").disabled=true;
+ status("clerkStatus","Подключаем вход…");
+ try{
+   const clerk=await provider();
+   if(clerk.session){
+     const token=await clerk.session.getToken();
+     if(!token)throw Error("token");
+     const response=await request("/api/auth/clerk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token})});
+     if(!response.ok){const data=await response.json().catch(()=>({}));if(data.error==="admin_enrollment_required"){status("clerkStatus","Сначала войдите через старый код администратора и подключите почту в кабинете.");$("legacyAuth").open=true;return;}if(data.error==="account_mismatch"||data.error==="account_unavailable"){status("clerkStatus","Аккаунт не совпадает с текущей учётной записью. Выйдите из Clerk и попробуйте снова.");await clerk.signOut();return;}if(data.error==="identity_already_linked"){status("clerkStatus","Почта уже привязана к другой учётной записи. Обратитесь в поддержку.");return;}throw Error("exchange");}
+     history.replaceState(null,"",location.pathname);status("clerkStatus","");await loadSession(true);return;
+   }
+   status("clerkStatus","");$("clerkWidget").replaceChildren();
+   clerk.mountSignIn($("clerkWidget"),{routing:"hash",forceRedirectUrl:clerkReturn,signUpForceRedirectUrl:clerkReturn});
+ }catch{status("clerkStatus","Вход по почте временно недоступен. Попробуйте позже или воспользуйтесь резервным входом.");}finally{exchanging=false;$("clerkOpen").disabled=false;}
+}
+async function setupClerk(){
+ try{const r=await request("/api/auth/config");if(r.ok)clerkCfg=(await r.json()).clerk;}catch{}
+ if(clerkCfg){$("clerkArea").hidden=false;$("legacyAuth").open=false;$("clerkConnect").hidden=false;}
+ if(clerkCfg&&new URLSearchParams(location.search).get("clerk")==="1"){await startClerk();}else await loadSession();
+}
+$("clerkOpen").addEventListener("click",startClerk);
+$("clerkConnect").addEventListener("click",startClerk);
 window.addEventListener("pageshow",e=>{if(e.persisted){show("loading");loadSession();}});
-loadSession();
+setupClerk();
 </script>
 </body>
 </html>
