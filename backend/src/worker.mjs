@@ -83,7 +83,7 @@ export default {async fetch(req,env) {
   if(req.method==="POST" && !origin) return reply({error:"forbidden_origin"},403);
   try {
     const db=env.DB,t=now(),storage=materialStore(env);
-    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:2,firebase_enabled:!!firebaseConfig(env),firebase_diagnostics:1}); }
+    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:2,firebase_enabled:!!firebaseConfig(env),firebase_diagnostics:2}); }
     if(req.method==="GET" && path==="/api/auth/config") return reply({firebase:firebaseConfig(env)});
     if(req.method==="POST" && path==="/api/auth/firebase") {
       let current;
