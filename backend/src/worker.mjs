@@ -44,15 +44,12 @@ function readerPages(asset){
   const expected=asset.filename==="TOCHKA_SALES_CASEBOOK_STUDENT.pdf"?16:Number(asset.filename.match(/MODULE_(\d+)/)?.[1]);
   return expected===asset.module_no?READER_PAGES[asset.filename]:0;
 }
-const xml=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"}[c]));
-async function renderReaderPage(storage,asset,page,user,origin){
+async function renderReaderPage(storage,asset,page,origin){
   const object=await storage.get("reader/v1/"+asset.filename+"/"+page);
   if(!object)return null;
   const b64=await new Response(object.body).text();
   if(b64.length>1000000||!/^\/9j\/[A-Za-z0-9+/=]+$/.test(b64))return null;
-  const id=xml(user.email);
-  const mark=[160,420,680,940,1200,1460].map(y=>'<text x="595" y="'+y+'" text-anchor="middle" font-family="Arial,sans-serif" font-size="31" font-weight="bold" fill="#822b21" fill-opacity=".26" transform="rotate(-24 595 '+y+')">'+id+'</text>').join("");
-  const image='<svg xmlns="http://www.w3.org/2000/svg" width="1190" height="1684" viewBox="0 0 1190 1684"><image width="1190" height="1684" href="data:image/jpeg;base64,'+b64+'"/>'+mark+'<rect x="0" y="1647" width="1190" height="37" fill="#fff" fill-opacity=".9"/><text x="595" y="1673" font-family="Arial,sans-serif" font-size="20" text-anchor="middle" fill="#333">ТОЧКА SALES • '+id+' • '+page+'/'+readerPages(asset)+'</text></svg>';
+  const image='<svg xmlns="http://www.w3.org/2000/svg" width="1190" height="1684" viewBox="0 0 1190 1684"><image width="1190" height="1684" href="data:image/jpeg;base64,'+b64+'"/></svg>';
   const headers={"Content-Type":"image/svg+xml; charset=utf-8","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Vary":"Origin, Cookie","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; img-src data:; sandbox","X-Robots-Tag":"noindex, noarchive"};
   if(origin)Object.assign(headers,{"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Credentials":"true"});
   return new Response(image,{headers});
@@ -83,7 +80,7 @@ export default {async fetch(req,env) {
   if(req.method==="POST" && !origin) return reply({error:"forbidden_origin"},403);
   try {
     const db=env.DB,t=now(),storage=materialStore(env);
-    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:1}); }
+    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:2}); }
     if(req.method==="POST" && path==="/api/auth/exchange") {
       const code=await readCode(req);
       if(!code) return reply({error:"invalid_code"},400);
@@ -141,7 +138,7 @@ export default {async fetch(req,env) {
         if(!assetMatch[2])return reply({error:"reader_only"},403);
         const page=Number(assetMatch[2]);
         if(page>readerPages(asset))return reply({error:"not_found"},404);
-        const result=await renderReaderPage(storage,asset,page,user,origin);
+        const result=await renderReaderPage(storage,asset,page,origin);
         return result||reply({error:"page_unavailable"},503);
       }
       if(assetMatch[2])return reply({error:"not_found"},404);
