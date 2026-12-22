@@ -111,6 +111,10 @@ export default {async fetch(req,env) {
       const session=await db.prepare("SELECT u.id,u.email,u.role,s.expires_at,s.created_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1").bind(tokenHash,t).first();
       if(!session||!await firebaseSessionActive(env,db,tokenHash,t,session))return reply({error:"unauthorized"},401);
       const user={id:session.id,email:session.email,role:session.role};
+      // Optional display metadata only: preserve login even if this lookup fails.
+      if(firebaseConfig(env)){
+        try{user.firebase_linked=!!await db.prepare("SELECT 1 AS linked FROM firebase_identities WHERE user_id=?").bind(user.id).first();}catch{}
+      }
       // Renew only authenticated student sessions from the configured application.
       // Admin sessions retain their existing seven-day limit.
       if(origin && session.role==="student" && session.expires_at-t<=STUDENT_REFRESH_THRESHOLD){
