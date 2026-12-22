@@ -63,7 +63,7 @@ export default {async fetch(req,env) {
   if(req.method==="POST" && !origin) return reply({error:"forbidden_origin"},403);
   try {
     const db=env.DB,t=now(),storage=materialStore(env);
-    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation"}); }
+    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30}); }
     if(req.method==="POST" && path==="/api/auth/exchange") {
       const code=await readCode(req);
       if(!code) return reply({error:"invalid_code"},400);
