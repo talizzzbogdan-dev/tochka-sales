@@ -1,3 +1,4 @@
+import { clerkConfig, exchangeClerk, clerkSessionActive, revokeClerk } from "./clerk-auth.mjs";
 import { materialStore } from "./material-storage.mjs";
 import { administer } from "./admin.mjs";
 import { PLANS, PRODUCTS, resolveAccess, canRead } from "./catalog.mjs";
@@ -23,10 +24,16 @@ function response(data,status,origin,extra={}) {
   if(origin) Object.assign(headers,{"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Credentials":"true"});
   return new Response(JSON.stringify(data),{status,headers});
 }
-async function currentUser(req,db,t) {
+async function validProviderSession(env,db,digest){
+  const link=await db.prepare("SELECT clerk_session_id,clerk_user_id FROM clerk_sessions WHERE token_hash=?").bind(digest).first();
+  return !link||await clerkSessionActive(env,link.clerk_session_id,link.clerk_user_id);
+}
+async function currentUser(req,db,t,env) {
   const token=readCookie(req);
   if(!token) return null;
-  return db.prepare("SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1").bind(await hash(token),t).first();
+  const digest=await hash(token);
+  const user=await db.prepare("SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1").bind(digest,t).first();
+  return user&&await validProviderSession(env,db,digest)?user:null;
 }
 async function userAccess(db,user,t) {
   const {results}=await db.prepare("SELECT sku,expires_at FROM entitlements WHERE user_id=? AND starts_at<=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)").bind(user.id,t,t).all();
@@ -80,7 +87,9 @@ export default {async fetch(req,env) {
   if(req.method==="POST" && !origin) return reply({error:"forbidden_origin"},403);
   try {
     const db=env.DB,t=now(),storage=materialStore(env);
-    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:2}); }
+    if(req.method==="GET" && path==="/api/health") { await db.prepare("SELECT 1 AS ok").first(); return reply({ok:true,stage:"foundation",student_session_days:30,reader_version:2,clerk_enabled:!!clerkConfig(env)}); }
+    if(req.method==="GET" && path==="/api/auth/config") return reply({clerk:clerkConfig(env)});
+    if(req.method==="POST" && path==="/api/auth/clerk") return await exchangeClerk({req,env,db,t,reply,hash,randomToken,current:await currentUser(req,db,t,env),cookie,studentTTL:STUDENT_SESSION_TTL,adminTTL:ADMIN_SESSION_TTL});
     if(req.method==="POST" && path==="/api/auth/exchange") {
       const code=await readCode(req);
       if(!code) return reply({error:"invalid_code"},400);
@@ -99,7 +108,7 @@ export default {async fetch(req,env) {
       if(!token)return reply({error:"unauthorized"},401);
       const tokenHash=await hash(token);
       const session=await db.prepare("SELECT u.id,u.email,u.role,s.expires_at,s.created_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1").bind(tokenHash,t).first();
-      if(!session)return reply({error:"unauthorized"},401);
+      if(!session||!await validProviderSession(env,db,tokenHash))return reply({error:"unauthorized"},401);
       const user={id:session.id,email:session.email,role:session.role};
       // Renew only authenticated student sessions from the configured application.
       // Admin sessions retain their existing seven-day limit.
@@ -114,12 +123,14 @@ export default {async fetch(req,env) {
     }
     if(req.method==="POST" && path==="/api/auth/logout") {
       const token=readCookie(req);
-      if(token) await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await hash(token)).run();
+      if(token){const digest=await hash(token);const linked=await db.prepare("SELECT clerk_session_id FROM clerk_sessions WHERE token_hash=?").bind(digest).first();
+        if(linked){try{await revokeClerk(env,linked.clerk_session_id);}catch{await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(digest).run();return reply({ok:true,provider_logout_pending:true},200,{"Set-Cookie":cookie("",0)});}}
+        await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(digest).run();}
       return reply({ok:true},200,{"Set-Cookie":cookie("",0)});
     }
     if(req.method==="GET" && path==="/api/catalog") return reply({plans:PLANS,products:PRODUCTS,sales_open:false});
     if(req.method==="GET" && path==="/api/learning/access") {
-      const user=await currentUser(req,db,t);
+      const user=await currentUser(req,db,t,env);
       if(!user)return reply({error:"unauthorized"},401);
       const access=await userAccess(db,user,t);
       const {results}=await db.prepare("SELECT id,title,filename,module_no,product_sku FROM material_assets WHERE published=1 ORDER BY module_no,id").all();
@@ -128,7 +139,7 @@ export default {async fetch(req,env) {
     }
     const assetMatch=path.match(/^\/api\/learning\/materials\/([A-Za-z0-9_-]{1,80})(?:\/page\/([1-9][0-9]?))?$/);
     if(req.method==="GET" && assetMatch) {
-      const user=await currentUser(req,db,t);
+      const user=await currentUser(req,db,t,env);
       if(!user)return reply({error:"unauthorized"},401);
       const access=await userAccess(db,user,t);
       const asset=await db.prepare("SELECT id,object_key,filename,module_no,product_sku FROM material_assets WHERE id=? AND published=1").bind(assetMatch[1]).first();
@@ -147,7 +158,7 @@ export default {async fetch(req,env) {
       return download(object,asset.filename,origin);
     }
     if(path.startsWith("/api/admin/")) {
-      const user=await currentUser(req,db,t);
+      const user=await currentUser(req,db,t,env);
       return await administer({req,db,t,user,path,reply,randomToken,hash,bucket:storage});
     }
     return reply({error:"not_found"},404);
